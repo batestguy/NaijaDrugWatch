@@ -44,6 +44,18 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_VINTAGE = "2026-11-16"
 IMAGE = "pgvector/pgvector:pg17"
 
+# A listing is suspicious when its registration is not Active or has expired. v_suspicious_listings tests
+# expiry against current_date, so its count grows as licences lapse after collection stopped: 154 in
+# November 2026, 174 by 24 December. The published figure belongs to the vintage, so the check applies
+# the same rule on the vintage date. check() also proves the view still follows this rule today.
+SUSPICIOUS_ON = """
+    select count(*)
+    from v_latest_listings l
+    join products p on p.id = l.product_id
+    join nafdac_registrations r on r.registration_number = p.nafdac_registration_number
+    where r.status is not null
+      and (r.status <> 'Active' or r.expiry_date < {day})"""
+
 # The figures this vintage publishes. Stated rather than derived, because the point of the check is to
 # compare a restored database against what the project claims, not against itself. A new vintage needs
 # its own entry; the script refuses a vintage it does not know.
@@ -56,7 +68,8 @@ EXPECTED_FIGURES: dict[str, list[tuple[str, str, int]]] = {
         ("cheapest cells", "select count(*) from v_cheapest_per_product_state", 261),
         ("two-shop comparisons",
          "select count(*) from v_cheapest_per_product_state where is_comparison", 44),
-        ("suspicious listings", "select count(*) from v_suspicious_listings", 154),
+        ("suspicious listings on the vintage date",
+         SUSPICIOUS_ON.format(day="date '2026-11-16'"), 154),
         ("registrations", "select count(*) from nafdac_registrations", 10967),
         ("registrations with a status",
          "select count(*) from nafdac_registrations where status is not null", 1856),
@@ -175,6 +188,13 @@ def check(conn, vintage: str, manifest: dict) -> int:
                 report(label, False, type(exc).__name__)
                 continue
             report(label, got == want, f"{got:,} of {want:,}")
+
+        try:
+            live = scalar("select count(*) from v_suspicious_listings")
+            rule = scalar(SUSPICIOUS_ON.format(day="current_date"))
+            report("v_suspicious_listings follows the same rule today", live == rule, f"{live:,} of {rule:,}")
+        except Exception as exc:  # noqa: BLE001
+            report("v_suspicious_listings follows the same rule today", False, type(exc).__name__)
 
         print("\n== the vector column is still a vector ==")
         try:
